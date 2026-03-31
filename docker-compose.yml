@@ -1,0 +1,113 @@
+version: '3.8'
+
+networks:
+  observability:
+    driver: bridge
+
+volumes:
+  tempo-data:
+  loki-data:
+  grafana-data:
+
+services:
+  # ────────────────────────────────────────────
+  # Spring Boot Application
+  # ────────────────────────────────────────────
+  springboot-app:
+    build:
+      context: ./springboot-app
+      dockerfile: Dockerfile
+    container_name: springboot-app
+    ports:
+      - "8080:8080"
+    environment:
+      - JAVA_TOOL_OPTIONS=-javaagent:/app/opentelemetry-javaagent.jar
+      - OTEL_SERVICE_NAME=springboot-app
+      - OTEL_RESOURCE_ATTRIBUTES=service.name=springboot-app,service.version=1.0.0,deployment.environment=local
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+      - OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+      - OTEL_LOGS_EXPORTER=otlp
+      - OTEL_METRICS_EXPORTER=none
+    networks:
+      - observability
+    depends_on:
+      otel-collector:
+        condition: service_started
+
+  # ────────────────────────────────────────────
+  # OpenTelemetry Collector
+  # ────────────────────────────────────────────
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.145.0
+    container_name: otel-collector
+    ports:
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP
+      - "8888:8888"   # Collector metrics
+      - "8889:8889"   # Prometheus exporter
+    volumes:
+      - ./config/otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    networks:
+      - observability
+    depends_on:
+      tempo:
+        condition: service_started
+      loki:
+        condition: service_started
+
+  # ────────────────────────────────────────────
+  # Grafana Tempo (Distributed Tracing Backend)
+  # ────────────────────────────────────────────
+  tempo:
+    image: grafana/tempo:2.10.3
+    container_name: tempo
+    ports:
+      - "3200:3200"   # Tempo HTTP API
+      - "4320:4317"   # OTLP gRPC (host側をずらして衝突回避)
+    volumes:
+      - ./config/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo-data:/var/tempo
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    networks:
+      - observability
+
+  # ────────────────────────────────────────────
+  # Grafana Loki (Log Aggregation Backend)
+  # ────────────────────────────────────────────
+  loki:
+    image: grafana/loki:3.6.7
+    container_name: loki
+    ports:
+      - "3100:3100"   # Loki HTTP API
+    volumes:
+      - ./config/loki-config.yaml:/etc/loki/loki-config.yaml:ro
+      - loki-data:/loki
+    command: ["-config.file=/etc/loki/loki-config.yaml"]
+    networks:
+      - observability
+
+  # ────────────────────────────────────────────
+  # Grafana (Visualization)
+  # ────────────────────────────────────────────
+  grafana:
+    image: grafana/grafana:11.6.0
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
+      - GF_FEATURE_TOGGLES_ENABLE=traceqlEditor
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
+    networks:
+      - observability
+    depends_on:
+      tempo:
+        condition: service_started
+      loki:
+        condition: service_started

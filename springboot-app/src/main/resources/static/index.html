@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OTel Tracing Demo</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: #0f1117;
+      color: #e2e8f0;
+      min-height: 100vh;
+      padding: 2rem;
+    }
+
+    h1 {
+      font-size: 1.5rem;
+      font-weight: 700;
+      margin-bottom: 0.25rem;
+      color: #f97316;
+    }
+
+    .subtitle {
+      font-size: 0.875rem;
+      color: #64748b;
+      margin-bottom: 2rem;
+    }
+
+    .card {
+      background: #1e2130;
+      border: 1px solid #2d3148;
+      border-radius: 12px;
+      padding: 1.5rem;
+      margin-bottom: 1.5rem;
+    }
+
+    .card h2 {
+      font-size: 1rem;
+      font-weight: 600;
+      margin-bottom: 1rem;
+      color: #94a3b8;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .buttons {
+      display: flex;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+
+    button {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.75rem 1.5rem;
+      border: none;
+      border-radius: 8px;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.15s, transform 0.1s;
+    }
+
+    button:hover { opacity: 0.85; }
+    button:active { transform: scale(0.97); }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+    .btn-normal  { background: #3b82f6; color: #fff; }
+    .btn-slow    { background: #f59e0b; color: #000; }
+    .btn-error   { background: #ef4444; color: #fff; }
+
+    .result-box {
+      position: relative;
+      background: #0d0f1a;
+      border: 1px solid #2d3148;
+      border-radius: 8px;
+      padding: 1rem;
+      min-height: 120px;
+      font-family: 'SFMono-Regular', Consolas, monospace;
+      font-size: 0.8rem;
+      line-height: 1.6;
+      overflow-x: auto;
+      white-space: pre;
+    }
+
+    .result-box.loading::after {
+      content: 'リクエスト送信中...';
+      color: #64748b;
+    }
+
+    .status-badge {
+      display: inline-block;
+      padding: 0.2rem 0.6rem;
+      border-radius: 9999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      margin-left: 0.5rem;
+    }
+
+    .badge-ok     { background: #064e3b; color: #34d399; }
+    .badge-slow   { background: #451a03; color: #fbbf24; }
+    .badge-error  { background: #450a0a; color: #f87171; }
+
+    .meta {
+      display: flex;
+      align-items: center;
+      margin-bottom: 0.75rem;
+      gap: 0.5rem;
+      font-size: 0.8rem;
+      color: #64748b;
+    }
+
+    .elapsed { font-weight: 600; }
+    .elapsed.slow   { color: #fbbf24; }
+    .elapsed.normal { color: #34d399; }
+    .elapsed.error  { color: #f87171; }
+
+    .links {
+      display: flex;
+      gap: 1rem;
+      margin-top: 1rem;
+    }
+
+    .links a {
+      color: #60a5fa;
+      text-decoration: none;
+      font-size: 0.875rem;
+    }
+
+    .links a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+
+  <h1>OpenTelemetry Tracing Demo</h1>
+  <p class="subtitle">Spring Boot + OTel Collector + Tempo + Grafana</p>
+
+  <div class="card">
+    <h2>クエリ実行</h2>
+    <div class="buttons">
+      <button class="btn-normal" onclick="callApi('normal')">
+        &#9654; 通常クエリ
+      </button>
+      <button class="btn-slow" onclick="callApi('slow')">
+        &#9654; スロークエリ (1500ms)
+      </button>
+      <button class="btn-error" onclick="callApi('error')">
+        &#9654; エラークエリ
+      </button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>レスポンス</h2>
+    <div class="meta" id="meta" style="display:none">
+      <span id="method-label"></span>
+      <span id="status-badge" class="status-badge"></span>
+      <span>&nbsp;|&nbsp;</span>
+      <span>経過時間:</span>
+      <span id="elapsed" class="elapsed"></span>
+    </div>
+    <div class="result-box" id="result">ボタンを押してリクエストを送信してください。</div>
+  </div>
+
+  <div class="links">
+    <a href="/h2-console" target="_blank">H2 Console</a>
+    <a href="http://localhost:3000" target="_blank">Grafana</a>
+    <a href="/actuator/health" target="_blank">Health Check</a>
+  </div>
+
+  <script>
+    const ENDPOINTS = {
+      normal: { url: '/api/products',       label: '通常クエリ',      badge: 'OK',    badgeClass: 'badge-ok' },
+      slow:   { url: '/api/products/slow',  label: 'スロークエリ',    badge: 'SLOW',  badgeClass: 'badge-slow' },  // 1500ms
+      error:  { url: '/api/products/error', label: 'エラークエリ',    badge: 'ERROR', badgeClass: 'badge-error' },
+    };
+
+    let running = false;
+
+    async function callApi(type) {
+      if (running) return;
+      running = true;
+
+      const { url, label, badge, badgeClass } = ENDPOINTS[type];
+      const resultEl  = document.getElementById('result');
+      const metaEl    = document.getElementById('meta');
+      const elapsedEl = document.getElementById('elapsed');
+      const badgeEl   = document.getElementById('status-badge');
+      const methodEl  = document.getElementById('method-label');
+
+      document.querySelectorAll('button').forEach(b => b.disabled = true);
+      resultEl.textContent = '';
+      resultEl.classList.add('loading');
+      metaEl.style.display = 'none';
+
+      const start = performance.now();
+      try {
+        const res  = await fetch(url);
+        const data = await res.json();
+        const ms   = Math.round(performance.now() - start);
+
+        resultEl.classList.remove('loading');
+        resultEl.textContent = JSON.stringify(data, null, 2);
+
+        methodEl.textContent  = label;
+        badgeEl.textContent   = badge;
+        badgeEl.className     = 'status-badge ' + badgeClass;
+        elapsedEl.textContent = ms + ' ms';
+        elapsedEl.className   = 'elapsed ' + (res.ok ? (ms > 1000 ? 'slow' : 'normal') : 'error');
+        metaEl.style.display  = 'flex';
+
+      } catch (err) {
+        const ms = Math.round(performance.now() - start);
+        resultEl.classList.remove('loading');
+        resultEl.textContent = '通信エラー: ' + err.message;
+
+        methodEl.textContent  = label;
+        badgeEl.textContent   = 'ERROR';
+        badgeEl.className     = 'status-badge badge-error';
+        elapsedEl.textContent = ms + ' ms';
+        elapsedEl.className   = 'elapsed error';
+        metaEl.style.display  = 'flex';
+      } finally {
+        document.querySelectorAll('button').forEach(b => b.disabled = false);
+        running = false;
+      }
+    }
+  </script>
+</body>
+</html>

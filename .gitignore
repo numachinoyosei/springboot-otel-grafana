@@ -1,0 +1,23 @@
+# macOS
+.DS_Store
+
+# Claude Code
+.claude/
+
+# Gradle キャッシュ（Maven 移行済みのため不要）
+springboot-app/.gradle/
+
+# Maven ビルド成果物
+springboot-app/target/
+
+# Java
+*.class
+*.jar
+*.war
+
+# IntelliJ IDEA
+.idea/
+*.iml
+
+# VSCode
+.vscode/
